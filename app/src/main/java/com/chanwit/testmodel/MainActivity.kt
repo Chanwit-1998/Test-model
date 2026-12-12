@@ -103,6 +103,7 @@ fun ShpViewerApp() {
 
     // Playback state
     var frameIndex by remember { mutableIntStateOf(0) }
+    var isCompareMode by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var tickMs by remember { mutableLongStateOf(120L) }
 
@@ -700,7 +701,20 @@ fun FileListPanel(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        Lazyif (isCompareMode) {
+        CompareSplitScreen(
+            paletteNames = paletteNames,
+            selectedPaletteName = selectedPaletteName,
+            onSelectPalette = { selectedPaletteName = it },
+            currentPalette = currentPalette,
+            selectedTeamColor = selectedTeamColor,
+            showGrid = showGrid,
+            shadowAsBlack = shadowAsBlack,
+            onExitCompare = { isCompareMode = false }
+        )
+        return
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
             items(entries, key = { it.id }) { item ->
                 val isSelected = item.id == selectedEntry?.id
                 Row(
