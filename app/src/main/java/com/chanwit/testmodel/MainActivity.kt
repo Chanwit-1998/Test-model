@@ -2,19 +2,21 @@ package com.chanwit.testmodel
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.zip.ZipInputStream
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 data class ShpEntry(
@@ -103,9 +106,31 @@ fun ShpViewerApp() {
     var isPlaying by remember { mutableStateOf(false) }
     var tickMs by remember { mutableLongStateOf(120L) }
 
+    // Editor state
+    var isEditMode by remember { mutableStateOf(false) }
+    var activeTool by remember { mutableStateOf(EditorTool.DRAW) }
+    var activeColorIndex by remember { mutableIntStateOf(1) }
+    var lastPickedIndex by remember { mutableIntStateOf(1) }
+    var undoStack by remember { mutableStateOf<List<List<ByteArray>>>(emptyList()) }
+    var redoStack by remember { mutableStateOf<List<List<ByteArray>>>(emptyList()) }
+    var showPaletteDialog by remember { mutableStateOf(false) }
+    var showReplaceDialog by remember { mutableStateOf(false) }
+
     // Dropdown states
     var paletteMenuOpen by remember { mutableStateOf(false) }
     var teamMenuOpen by remember { mutableStateOf(false) }
+
+    fun pushUndo(currentFrames: List<ByteArray>) {
+        val snap = currentFrames.map { it.copyOf() }
+        undoStack = (undoStack + listOf(snap)).takeLast(15)
+        redoStack = emptyList()
+    }
+
+    fun applyNewFrames(newFrames: List<ByteArray>) {
+        val shp = parsedShp ?: return
+        pushUndo(shp.frames)
+        parsedShp = shp.copy(frames = newFrames)
+    }
 
     // Load built-in samples on first start
     LaunchedEffect(Unit) {
@@ -121,13 +146,15 @@ fun ShpViewerApp() {
         selectedEntry = samples.firstOrNull()
     }
 
-    // Parse selected sprite (.shp / .tem / .sno / .des)
+    // Parse selected sprite
     LaunchedEffect(selectedEntry) {
         val entry = selectedEntry ?: return@LaunchedEffect
         isPlaying = false
         frameIndex = 0
         panOffset = Offset.Zero
         errorMessage = null
+        undoStack = emptyList()
+        redoStack = emptyList()
         val result = withContext(Dispatchers.Default) {
             runCatching { ShpDecoder.parseSprite(entry.name, entry.bytes) }
         }
@@ -150,7 +177,7 @@ fun ShpViewerApp() {
         }
     }
 
-    // File picker (.shp, .tem, .sno, .des, or .zip)
+    // File picker
     val openFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -182,9 +209,96 @@ fun ShpViewerApp() {
         }
     }
 
+    // Import PNG into current frame
+    val importPngLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val shp = parsedShp ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
+                    val quantized = ShpEncoder.quantizeBitmapToPalette(
+                        src = bmp,
+                        targetWidth = shp.width,
+                        targetHeight = shp.height,
+                        palette = currentPalette,
+                        isTerrain = shp.isTerrain
+                    )
+                    bmp.recycle()
+                    quantized
+                }
+            }
+            if (imported != null) {
+                val safeIdx = frameIndex.coerceIn(0, shp.frames.lastIndex)
+                val updated = shp.frames.mapIndexed { i, f -> if (i == safeIdx) imported else f }
+                applyNewFrames(updated)
+                Toast.makeText(context, "นำเข้า PNG ลงเฟรม $safeIdx แล้ว", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "ไม่สามารถอ่านรูปภาพได้", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Export / Save file
+    val saveFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        val shp = parsedShp ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val encoded = ShpEncoder.encodeSprite(shp)
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(encoded) }
+                    encoded
+                }
+            }
+            ok.onSuccess { encoded ->
+                selectedEntry?.let { cur ->
+                    val updatedEntry = cur.copy(bytes = encoded)
+                    entries = entries.map { if (it.id == cur.id) updatedEntry else it }
+                }
+                Toast.makeText(context, "บันทึกไฟล์เรียบร้อยแล้ว", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "บันทึกไม่สำเร็จ: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val filteredEntries = remember(entries, filterText) {
         if (filterText.isBlank()) entries
         else entries.filter { it.name.contains(filterText.trim(), ignoreCase = true) }
+    }
+
+    if (showPaletteDialog) {
+        PaletteGridDialog(
+            palette = currentPalette,
+            selectedIndex = activeColorIndex,
+            onSelect = { idx ->
+                activeColorIndex = idx
+                if (idx == 0) activeTool = EditorTool.ERASE else if (activeTool == EditorTool.ERASE) activeTool = EditorTool.DRAW
+                showPaletteDialog = false
+            },
+            onDismiss = { showPaletteDialog = false }
+        )
+    }
+
+    if (showReplaceDialog && parsedShp != null) {
+        ColorReplaceDialog(
+            palette = currentPalette,
+            initialFromIndex = lastPickedIndex,
+            initialToIndex = activeColorIndex,
+            totalFrames = parsedShp!!.frames.size,
+            onApply = { fromIdx, toIdx, allFrames ->
+                val shp = parsedShp ?: return@ColorReplaceDialog
+                val safeIdx = frameIndex.coerceIn(0, shp.frames.lastIndex)
+                applyNewFrames(ShpEncoder.replaceColor(shp.frames, safeIdx, fromIdx, toIdx, allFrames))
+                showReplaceDialog = false
+            },
+            onDismiss = { showReplaceDialog = false }
+        )
     }
 
     Column(
@@ -219,21 +333,36 @@ fun ShpViewerApp() {
                     )
                     Button(
                         onClick = { openFilesLauncher.launch(arrayOf("*/*")) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
                         Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("เปิดไฟล์/.zip", fontSize = 12.sp)
+                        Text("เปิด/.zip", fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { openFolderLauncher.launch(null) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("โฟลเดอร์", fontSize = 12.sp)
+                    }
+                    FilledTonalIconToggleButton(
+                        checked = isEditMode,
+                        onCheckedChange = {
+                            isEditMode = it
+                            if (it) isPlaying = false
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "โหมดแก้ไข",
+                            tint = if (isEditMode) Color(0xFF1565C0) else Color.DarkGray,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
 
@@ -249,11 +378,10 @@ fun ShpViewerApp() {
                     Slider(
                         value = zoomScale,
                         onValueChange = { zoomScale = it },
-                        valueRange = 1f..12f,
+                        valueRange = 1f..16f,
                         modifier = Modifier.weight(1f).height(28.dp)
                     )
 
-                    // Palette dropdown
                     Box {
                         OutlinedButton(
                             onClick = { paletteMenuOpen = true },
@@ -275,7 +403,6 @@ fun ShpViewerApp() {
                         }
                     }
 
-                    // Team color dropdown
                     Box {
                         val swatchColor = if (selectedTeamColor == TeamColor.NONE) Color.Gray else Color(selectedTeamColor.baseColor)
                         OutlinedButton(
@@ -303,10 +430,7 @@ fun ShpViewerApp() {
                         }
                     }
 
-                    IconButton(
-                        onClick = { showGrid = !showGrid },
-                        modifier = Modifier.size(32.dp)
-                    ) {
+                    IconButton(onClick = { showGrid = !showGrid }, modifier = Modifier.size(32.dp)) {
                         Icon(
                             Icons.Default.GridOn,
                             contentDescription = "Grid",
@@ -314,10 +438,7 @@ fun ShpViewerApp() {
                         )
                     }
 
-                    IconButton(
-                        onClick = { shadowAsBlack = !shadowAsBlack },
-                        modifier = Modifier.size(32.dp)
-                    ) {
+                    IconButton(onClick = { shadowAsBlack = !shadowAsBlack }, modifier = Modifier.size(32.dp)) {
                         Icon(
                             Icons.Default.Contrast,
                             contentDescription = "Shadow",
@@ -328,9 +449,84 @@ fun ShpViewerApp() {
             }
         }
 
+        if (isEditMode && parsedShp != null) {
+            Spacer(Modifier.height(4.dp))
+            EditorToolbar(
+                activeTool = activeTool,
+                onSelectTool = { activeTool = it },
+                activeColorIndex = activeColorIndex,
+                palette = currentPalette,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                onOpenPalette = { showPaletteDialog = true },
+                onUndo = {
+                    val shp = parsedShp ?: return@EditorToolbar
+                    if (undoStack.isNotEmpty()) {
+                        val prev = undoStack.last()
+                        undoStack = undoStack.dropLast(1)
+                        redoStack = (redoStack + listOf(shp.frames.map { it.copyOf() })).takeLast(15)
+                        parsedShp = shp.copy(frames = prev)
+                    }
+                },
+                onRedo = {
+                    val shp = parsedShp ?: return@EditorToolbar
+                    if (redoStack.isNotEmpty()) {
+                        val next = redoStack.last()
+                        redoStack = redoStack.dropLast(1)
+                        undoStack = (undoStack + listOf(shp.frames.map { it.copyOf() })).takeLast(15)
+                        parsedShp = shp.copy(frames = next)
+                    }
+                },
+                onFlip = {
+                    val shp = parsedShp ?: return@EditorToolbar
+                    val safeIdx = frameIndex.coerceIn(0, shp.frames.lastIndex)
+                    applyNewFrames(ShpEncoder.flipHorizontal(shp.frames, shp.width, shp.height, safeIdx, false))
+                },
+                onOpenReplaceColor = { showReplaceDialog = true },
+                onImportPng = { importPngLauncher.launch(arrayOf("image/*")) },
+                onSaveFile = { saveFileLauncher.launch(parsedShp?.name ?: "edited.shp") }
+            )
+        }
+
         Spacer(Modifier.height(6.dp))
 
-        // Main Content Area (Responsive Landscape/Portrait)
+        val handlePixelTouch: (Int, Int, Boolean) -> Unit = { px, py, pushHistory ->
+            val shp = parsedShp
+            if (shp != null && shp.frames.isNotEmpty() && px in 0 until shp.width && py in 0 until shp.height) {
+                val safeIdx = frameIndex.coerceIn(0, shp.frames.lastIndex)
+                val pos = py * shp.width + px
+                val curFrame = shp.frames[safeIdx]
+                if (pos in curFrame.indices) {
+                    when (activeTool) {
+                        EditorTool.EYEDROP -> {
+                            val picked = curFrame[pos].toInt() and 0xFF
+                            activeColorIndex = picked
+                            lastPickedIndex = picked
+                            activeTool = if (picked == 0) EditorTool.ERASE else EditorTool.DRAW
+                        }
+                        EditorTool.FILL -> {
+                            if (pushHistory) {
+                                val filled = ShpEncoder.floodFill(curFrame, shp.width, shp.height, px, py, activeColorIndex)
+                                val updated = shp.frames.mapIndexed { i, f -> if (i == safeIdx) filled else f }
+                                applyNewFrames(updated)
+                            }
+                        }
+                        EditorTool.DRAW, EditorTool.ERASE -> {
+                            val targetByte = (if (activeTool == EditorTool.ERASE) 0 else activeColorIndex).toByte()
+                            if (curFrame[pos] != targetByte) {
+                                if (pushHistory) pushUndo(shp.frames)
+                                val updatedFrame = curFrame.copyOf()
+                                updatedFrame[pos] = targetByte
+                                parsedShp = shp.copy(frames = shp.frames.mapIndexed { i, f -> if (i == safeIdx) updatedFrame else f })
+                            }
+                        }
+                        EditorTool.PAN -> Unit
+                    }
+                }
+            }
+        }
+
+        // Main Content Area
         if (isLandscape) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FileListPanel(
@@ -350,7 +546,10 @@ fun ShpViewerApp() {
                     showGrid = showGrid,
                     shadowAsBlack = shadowAsBlack,
                     panOffset = panOffset,
+                    isEditMode = isEditMode,
+                    activeTool = activeTool,
                     onPan = { panOffset += it },
+                    onPixelTouch = handlePixelTouch,
                     errorMessage = errorMessage,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
@@ -366,7 +565,10 @@ fun ShpViewerApp() {
                     showGrid = showGrid,
                     shadowAsBlack = shadowAsBlack,
                     panOffset = panOffset,
+                    isEditMode = isEditMode,
+                    activeTool = activeTool,
                     onPan = { panOffset += it },
+                    onPixelTouch = handlePixelTouch,
                     errorMessage = errorMessage,
                     modifier = Modifier.weight(1.4f).fillMaxWidth()
                 )
@@ -409,7 +611,7 @@ fun ShpViewerApp() {
                 }
 
                 IconButton(
-                    onClick = { if (totalFrames > 1) isPlaying = !isPlaying },
+                    onClick = { if (totalFrames > 1 && !isEditMode) isPlaying = !isPlaying },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
@@ -532,18 +734,56 @@ fun PreviewPanel(
     showGrid: Boolean,
     shadowAsBlack: Boolean,
     panOffset: Offset,
+    isEditMode: Boolean,
+    activeTool: EditorTool,
     onPan: (Offset) -> Unit,
+    onPixelTouch: (px: Int, py: Int, pushHistory: Boolean) -> Unit,
     errorMessage: String?,
     modifier: Modifier = Modifier
 ) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun offsetToPixel(pos: Offset): Pair<Int, Int>? {
+        val s = shp ?: return null
+        if (boxSize.width == 0 || boxSize.height == 0) return null
+        val dstW = (s.width * zoomScale).roundToInt().coerceAtLeast(1)
+        val dstH = (s.height * zoomScale).roundToInt().coerceAtLeast(1)
+        val cx = ((boxSize.width - dstW) / 2f + panOffset.x).roundToInt()
+        val cy = ((boxSize.height - dstH) / 2f + panOffset.y).roundToInt()
+        val px = floor((pos.x - cx) / zoomScale).toInt()
+        val py = floor((pos.y - cy) / zoomScale).toInt()
+        return if (px in 0 until s.width && py in 0 until s.height) px to py else null
+    }
+
     Box(
         modifier = modifier
             .background(Color.White)
-            .border(1.dp, Color(0xFF808080))
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onPan(dragAmount)
+            .border(if (isEditMode) 2.dp else 1.dp, if (isEditMode) Color(0xFF1565C0) else Color(0xFF808080))
+            .pointerInput(isEditMode, activeTool, shp, zoomScale, panOffset, frameIndex) {
+                boxSize = size
+                if (!isEditMode || activeTool == EditorTool.PAN) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onPan(dragAmount)
+                    }
+                } else {
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            offsetToPixel(start)?.let { (px, py) -> onPixelTouch(px, py, true) }
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            offsetToPixel(change.position)?.let { (px, py) -> onPixelTouch(px, py, false) }
+                        }
+                    )
+                }
+            }
+            .pointerInput(isEditMode, activeTool, shp, zoomScale, panOffset, frameIndex) {
+                boxSize = size
+                if (isEditMode && activeTool != EditorTool.PAN) {
+                    detectTapGestures { tap ->
+                        offsetToPixel(tap)?.let { (px, py) -> onPixelTouch(px, py, true) }
+                    }
                 }
             },
         contentAlignment = Alignment.Center
@@ -593,6 +833,17 @@ fun PreviewPanel(
                     dstSize = IntSize(dstW, dstH),
                     filterQuality = FilterQuality.None
                 )
+
+                if (isEditMode && zoomScale >= 6f) {
+                    for (px in 0..shp.width) {
+                        val lx = cx + px * zoomScale
+                        drawLine(Color(0x33000000), Offset(lx, cy.toFloat()), Offset(lx, (cy + dstH).toFloat()), strokeWidth = 1f)
+                    }
+                    for (py in 0..shp.height) {
+                        val ly = cy + py * zoomScale
+                        drawLine(Color(0x33000000), Offset(cx.toFloat(), ly), Offset((cx + dstW).toFloat(), ly), strokeWidth = 1f)
+                    }
+                }
             }
 
             Surface(
