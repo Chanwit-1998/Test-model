@@ -701,20 +701,7 @@ fun FileListPanel(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
-        Lazyif (isCompareMode) {
-        CompareSplitScreen(
-            paletteNames = paletteNames,
-            selectedPaletteName = selectedPaletteName,
-            onSelectPalette = { selectedPaletteName = it },
-            currentPalette = currentPalette,
-            selectedTeamColor = selectedTeamColor,
-            showGrid = showGrid,
-            shadowAsBlack = shadowAsBlack,
-            onExitCompare = { isCompareMode = false }
-        )
-        return
-    }
-    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(entries, key = { it.id }) { item ->
                 val isSelected = item.id == selectedEntry?.id
                 Row(

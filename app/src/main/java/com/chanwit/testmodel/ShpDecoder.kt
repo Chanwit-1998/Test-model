@@ -8,7 +8,8 @@ data class ShpFile(
     val name: String,
     val width: Int,
     val height: Int,
-    val frames: List<ByteArray>
+    val frames: List<ByteArray>,
+    val isTerrain: Boolean = false
 )
 
 enum class TeamColor(val label: String, val baseColor: Int) {
@@ -53,6 +54,8 @@ object ShpDecoder {
         return pal
     }
 
+    fun parseSprite(name: String, data: ByteArray): ShpFile = parseAny(name, data)
+
     fun parseAny(name: String, data: ByteArray): ShpFile {
         val lower = name.lowercase()
         return if (lower.endsWith(".shp")) {
@@ -95,7 +98,7 @@ object ShpDecoder {
                 frames.add(out)
             }
         }
-        return ShpFile(name = name, width = width, height = height, frames = frames)
+        return ShpFile(name = name, width = width, height = height, frames = frames, isTerrain = true)
     }
 
     fun parseTmpTD(name: String, data: ByteArray): ShpFile {
@@ -125,7 +128,7 @@ object ShpDecoder {
                 frames.add(out)
             }
         }
-        return ShpFile(name = name, width = width, height = height, frames = frames)
+        return ShpFile(name = name, width = width, height = height, frames = frames, isTerrain = true)
     }
 
     fun parseShp(name: String, data: ByteArray): ShpFile {
