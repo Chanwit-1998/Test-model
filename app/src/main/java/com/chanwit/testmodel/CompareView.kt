@@ -263,7 +263,7 @@ private fun ComparePane(
     val bitmap = remember(parsedShp, safeFrame, currentPalette, selectedTeamColor, shadowAsBlack) {
         val shp = parsedShp ?: return@remember null
         if (shp.frames.isEmpty()) return@remember null
-        ShpDecoder.renderFrame(shp.frames[safeFrame], shp.width, shp.height, currentPalette, selectedTeamColor, shadowAsBlack)
+        ShpDecoder.renderFrame(shp.frames[safeFrame], shp.width, shp.height, currentPalette, selectedTeamColor, shadowAsBlack, shp.isTerrain)
     }
 
     Column(modifier = modifier.padding(4.dp)) {

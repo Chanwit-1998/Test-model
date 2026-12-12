@@ -257,7 +257,8 @@ object ShpDecoder {
         height: Int,
         palette: IntArray,
         teamColor: TeamColor,
-        shadowAsBlack: Boolean
+        shadowAsBlack: Boolean,
+        isTerrain: Boolean = false
     ): Bitmap {
         val pixels = IntArray(width * height)
         val rBase = Color.red(teamColor.baseColor)
@@ -268,8 +269,8 @@ object ShpDecoder {
             val idx = if (i < indices.size) (indices[i].toInt() and 0xFF) else 0
             pixels[i] = when {
                 idx == 0 -> Color.TRANSPARENT
-                idx == 4 && shadowAsBlack -> 0x88000000.toInt()
-                idx in 80..95 && teamColor != TeamColor.NONE -> {
+                !isTerrain && idx == 4 && shadowAsBlack -> 0x88000000.toInt()
+                !isTerrain && idx in 80..95 && teamColor != TeamColor.NONE -> {
                     val shade = (1.0f - (idx - 80) * 0.055f).coerceIn(0.15f, 1.0f)
                     Color.rgb(
                         (rBase * shade).toInt(),
