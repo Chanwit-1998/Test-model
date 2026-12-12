@@ -8,7 +8,8 @@ data class ShpFile(
     val name: String,
     val width: Int,
     val height: Int,
-    val frames: List<ByteArray>
+    val frames: List<ByteArray>,
+    val isTerrain: Boolean = false
 )
 
 enum class TeamColor(val label: String, val baseColor: Int) {
@@ -51,6 +52,62 @@ object ShpDecoder {
             }
         }
         return pal
+    }
+
+    fun parseSprite(name: String, data: ByteArray): ShpFile {
+        val lower = name.lowercase()
+        return if (lower.endsWith(".tem") || lower.endsWith(".sno") || lower.endsWith(".des")) {
+            parseTmpRA(name, data)
+        } else {
+            parseShp(name, data)
+        }
+    }
+
+    fun parseTmpRA(name: String, data: ByteArray): ShpFile {
+        require(data.size >= 40) { "ไฟล์ $name มีขนาดเล็กเกินไป" }
+        val width = u16(data, 0)
+        val height = u16(data, 2)
+        val imgStart = u32(data, 16).toInt()
+        val a = u32(data, 20)
+        val b = u16(data, 26)
+        val indexEnd = u32(data, 28).toInt()
+        val indexStart = u32(data, 36).toInt()
+
+        require(a == 0L && b == 0x2C73) {
+            "รูปแบบหัวไฟล์ TmpRA ของ $name ไม่ถูกต้อง"
+        }
+        val count = indexEnd - indexStart
+        require(
+            width in 1..1024 &&
+                height in 1..1024 &&
+                indexStart >= 40 &&
+                indexEnd > indexStart &&
+                indexEnd <= data.size &&
+                count in 1..4096
+        ) {
+            "ตารางข้อมูลไฟล์ $name ไม่สมบูรณ์ ($count เฟรม, ${width}x${height})"
+        }
+
+        val tileSize = width * height
+        val frames = List(count) { i ->
+            val tileIdx = data[indexStart + i].toInt() and 0xFF
+            val out = ByteArray(tileSize)
+            if (tileIdx != 0xFF) {
+                val offset = imgStart + tileIdx * tileSize
+                if (offset in 0 until data.size) {
+                    val copyLen = min(tileSize, data.size - offset)
+                    if (copyLen > 0) System.arraycopy(data, offset, out, 0, copyLen)
+                }
+            }
+            out
+        }
+        return ShpFile(
+            name = name,
+            width = width,
+            height = height,
+            frames = frames,
+            isTerrain = true
+        )
     }
 
     fun parseShp(name: String, data: ByteArray): ShpFile {
@@ -179,7 +236,8 @@ object ShpDecoder {
         height: Int,
         palette: IntArray,
         teamColor: TeamColor,
-        shadowAsBlack: Boolean
+        shadowAsBlack: Boolean,
+        isTerrain: Boolean = false
     ): Bitmap {
         val pixels = IntArray(width * height)
         val rBase = Color.red(teamColor.baseColor)
@@ -190,8 +248,8 @@ object ShpDecoder {
             val idx = if (i < indices.size) (indices[i].toInt() and 0xFF) else 0
             pixels[i] = when {
                 idx == 0 -> Color.TRANSPARENT
-                idx == 4 && shadowAsBlack -> 0x88000000.toInt()
-                idx in 80..95 && teamColor != TeamColor.NONE -> {
+                !isTerrain && idx == 4 && shadowAsBlack -> 0x88000000.toInt()
+                !isTerrain && idx in 80..95 && teamColor != TeamColor.NONE -> {
                     val shade = (1.0f - (idx - 80) * 0.055f).coerceIn(0.15f, 1.0f)
                     Color.rgb(
                         (rBase * shade).toInt(),

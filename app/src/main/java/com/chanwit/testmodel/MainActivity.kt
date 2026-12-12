@@ -52,6 +52,12 @@ data class ShpEntry(
     val bytes: ByteArray
 )
 
+private val SUPPORTED_EXTENSIONS = listOf(".shp", ".tem", ".sno", ".des")
+
+private fun isSupportedSpriteFile(name: String): Boolean {
+    return SUPPORTED_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,7 +84,7 @@ fun ShpViewerApp() {
         ShpDecoder.loadPalette(bytes)
     }
 
-    // Loaded SHP entries
+    // Loaded sprite entries
     var entries by remember { mutableStateOf<List<ShpEntry>>(emptyList()) }
     var selectedEntry by remember { mutableStateOf<ShpEntry?>(null) }
     var parsedShp by remember { mutableStateOf<ShpFile?>(null) }
@@ -115,7 +121,7 @@ fun ShpViewerApp() {
         selectedEntry = samples.firstOrNull()
     }
 
-    // Parse selected SHP
+    // Parse selected sprite (.shp / .tem / .sno / .des)
     LaunchedEffect(selectedEntry) {
         val entry = selectedEntry ?: return@LaunchedEffect
         isPlaying = false
@@ -123,7 +129,7 @@ fun ShpViewerApp() {
         panOffset = Offset.Zero
         errorMessage = null
         val result = withContext(Dispatchers.Default) {
-            runCatching { ShpDecoder.parseShp(entry.name, entry.bytes) }
+            runCatching { ShpDecoder.parseSprite(entry.name, entry.bytes) }
         }
         result.onSuccess {
             parsedShp = it
@@ -144,7 +150,7 @@ fun ShpViewerApp() {
         }
     }
 
-    // File picker (.shp or .zip)
+    // File picker (.shp, .tem, .sno, .des, or .zip)
     val openFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -155,7 +161,7 @@ fun ShpViewerApp() {
                 entries = loaded
                 selectedEntry = loaded.first()
             } else {
-                errorMessage = "ไม่พบไฟล์ .shp ในรายการที่เลือก"
+                errorMessage = "ไม่พบไฟล์ .shp/.tem/.sno ในรายการที่เลือก"
             }
         }
     }
@@ -171,7 +177,7 @@ fun ShpViewerApp() {
                 entries = loaded
                 selectedEntry = loaded.first()
             } else {
-                errorMessage = "ไม่พบไฟล์ .shp ในโฟลเดอร์นี้"
+                errorMessage = "ไม่พบไฟล์ .shp/.tem/.sno ในโฟลเดอร์นี้"
             }
         }
     }
@@ -203,10 +209,12 @@ fun ShpViewerApp() {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Test-model (.shp)",
+                        text = "Test-model (.shp/.tem/.sno)",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         color = Color.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Button(
@@ -216,7 +224,7 @@ fun ShpViewerApp() {
                     ) {
                         Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("เปิด .shp/.zip", fontSize = 12.sp)
+                        Text("เปิดไฟล์/.zip", fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { openFolderLauncher.launch(null) },
@@ -484,7 +492,7 @@ fun FileListPanel(
         OutlinedTextField(
             value = filterText,
             onValueChange = onFilterChange,
-            placeholder = { Text("กรองตามชื่อ (.shp)", fontSize = 12.sp) },
+            placeholder = { Text("กรองตามชื่อ (.shp/.tem/.sno)", fontSize = 12.sp) },
             singleLine = true,
             textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
             modifier = Modifier.fillMaxWidth()
@@ -567,7 +575,8 @@ fun PreviewPanel(
                     height = shp.height,
                     palette = palette,
                     teamColor = teamColor,
-                    shadowAsBlack = shadowAsBlack
+                    shadowAsBlack = shadowAsBlack,
+                    isTerrain = shp.isTerrain
                 ).asImageBitmap()
             }
 
@@ -601,7 +610,7 @@ fun PreviewPanel(
                 )
             }
         } else {
-            Text("เลือกไฟล์ .shp เพื่อแสดงผล", color = Color.Gray, fontSize = 13.sp)
+            Text("เลือกไฟล์ .shp/.tem/.sno เพื่อแสดงผล", color = Color.Gray, fontSize = 13.sp)
         }
     }
 }
@@ -615,7 +624,7 @@ private fun readUrisToEntries(context: Context, uris: List<Uri>): List<ShpEntry>
                 ZipInputStream(stream).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory && entry.name.endsWith(".shp", ignoreCase = true)) {
+                        if (!entry.isDirectory && isSupportedSpriteFile(entry.name)) {
                             val shortName = entry.name.substringAfterLast('/')
                             result.add(ShpEntry(id = "${uri}:${entry.name}", name = shortName, bytes = zis.readBytes()))
                         }
@@ -624,7 +633,7 @@ private fun readUrisToEntries(context: Context, uris: List<Uri>): List<ShpEntry>
                     }
                 }
             }
-        } else if (name.endsWith(".shp", ignoreCase = true)) {
+        } else if (isSupportedSpriteFile(name)) {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 result.add(ShpEntry(id = uri.toString(), name = name, bytes = stream.readBytes()))
             }
@@ -638,7 +647,7 @@ private fun readFolderToEntries(context: Context, treeUri: Uri): List<ShpEntry> 
     val result = mutableListOf<ShpEntry>()
     doc.listFiles().forEach { file ->
         val name = file.name ?: return@forEach
-        if (file.isFile && name.endsWith(".shp", ignoreCase = true)) {
+        if (file.isFile && isSupportedSpriteFile(name)) {
             context.contentResolver.openInputStream(file.uri)?.use { stream ->
                 result.add(ShpEntry(id = file.uri.toString(), name = name, bytes = stream.readBytes()))
             }
